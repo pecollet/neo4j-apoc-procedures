@@ -2,7 +2,6 @@ package apoc.materialized;
 
 import apoc.Extended;
 import apoc.RegisterComponentFactory;
-import apoc.custom.CypherProceduresUtil;
 import apoc.custom.Signatures;
 import apoc.util.SystemDbUtil;
 import org.neo4j.graphdb.Transaction;
@@ -57,13 +56,11 @@ public class MaterializedProcedures {
             @Name("signature") String signature,
             @Name("statement") String statement,
             @Name(value = "databaseName", defaultValue = "neo4j") String databaseName,
-            @Name(value = "mode", defaultValue = "read") String mode,
             @Name(value = "config", defaultValue = "{}") Map<String, Object> config,
             @Name(value = "description", defaultValue = "") String description) {
         String dbName = checkIsValidDatabase(databaseName);
-        Mode modeProcedure = CypherProceduresUtil.mode(mode);
         ProcedureSignature procedureSignature =
-                new Signatures(MaterializedProceduresUtil.PREFIX).asProcedureSignature(signature, description, modeProcedure);
+                new Signatures(MaterializedProceduresUtil.PREFIX).asProcedureSignature(signature, description, Mode.READ);
 
         MaterializedHandlerNewProcedure.installProcedure(
                 dbName, procedureSignature, statement, MaterializedProcedureConfig.from(config));

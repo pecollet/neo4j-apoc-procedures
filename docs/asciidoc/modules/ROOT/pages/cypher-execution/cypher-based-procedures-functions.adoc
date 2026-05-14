@@ -256,6 +256,16 @@ The total estimated memory used by materialized result entries can be limited in
 apoc.materialized.cache.max_size=512m
 ----
 
+The materialized procedure configuration settings and their default values are:
+
+[opts="header"]
+|===
+| Setting | Scope | Default | Description
+| `apoc.materialized.procedures.enabled` | `apoc.conf` | `true` | Enables materialized procedure installation and cache operations.
+| `apoc.materialized.cache.max_size` | `apoc.conf` | `256m` | Maximum estimated heap size for all materialized result entries.
+| `ttlMillis` | `installProcedure` config map | `0` | Time-to-live for each cached entry in milliseconds. A value of `0` means cached entries do not expire by age.
+|===
+
 You can install a materialized procedure with a per-procedure TTL:
 
 [source,cypher]
@@ -264,11 +274,12 @@ CALL apoc.materialized.installProcedure(
   'peopleByPrefix(prefix::STRING) :: (name::STRING)',
   'MATCH (p:Person) WHERE p.name STARTS WITH $prefix RETURN p.name AS name',
   'neo4j',
-  'read',
   {ttlMillis: 60000},
   'Cached people lookup by prefix'
 );
 ----
+
+Materialized procedures are always registered in `read` mode.
 
 After the procedure definition is restored, call it from the target database:
 

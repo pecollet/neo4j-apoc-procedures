@@ -97,7 +97,7 @@ public class MaterializedProceduresTest {
         sysDb.executeTransactionally(
                 "CALL apoc.materialized.installProcedure('people() :: (name::STRING)', "
                         + "'MATCH (p:Person) RETURN p.name AS name ORDER BY name', "
-                        + "'neo4j', 'read', {ttlMillis: 50})");
+                        + "'neo4j', {ttlMillis: 50})");
 
         testCallEventually(db, "CALL materialized.people()", row -> assertEquals("Alice", row.get("name")), TIMEOUT);
         db.executeTransactionally("CREATE (:Person {name: 'Bob'})");
@@ -133,7 +133,7 @@ public class MaterializedProceduresTest {
     @Test
     public void shouldShowMaterializedProcedureMetadata() {
         sysDb.executeTransactionally(
-                "CALL apoc.materialized.installProcedure('answer() :: (answer::LONG)', 'RETURN 42 AS answer', 'neo4j', 'read', {ttlMillis: 1000}, 'Cached answer')");
+                "CALL apoc.materialized.installProcedure('answer() :: (answer::LONG)', 'RETURN 42 AS answer', 'neo4j', {ttlMillis: 1000}, 'Cached answer')");
 
         testCallEventually(sysDb, "CALL apoc.materialized.show('neo4j')", row -> {
             assertEquals("answer", row.get("name"));
