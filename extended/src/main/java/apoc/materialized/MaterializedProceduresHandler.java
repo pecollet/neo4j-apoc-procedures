@@ -9,6 +9,7 @@ import apoc.custom.CypherProceduresUtil;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
 import com.github.benmanes.caffeine.cache.Expiry;
+import com.github.benmanes.caffeine.cache.RemovalCause;
 import org.neo4j.collection.ResourceRawIterator;
 import org.neo4j.graphdb.Entity;
 import org.neo4j.graphdb.Node;
@@ -41,6 +42,9 @@ import org.neo4j.values.storable.Values;
 import org.neo4j.values.virtual.MapValueBuilder;
 import org.neo4j.values.virtual.VirtualValues;
 
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashMap;
@@ -49,8 +53,11 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -133,17 +140,29 @@ public class MaterializedProceduresHandler extends LifecycleAdapter implements A
             tx.commit();
         }
         cache.put(key, result, descriptor.config);
-        return cache.info(descriptor.stringifiedName);
+        return cache.info(api.databaseName(), descriptor.stringifiedName);
     }
 
     public CacheInfo clear(String name) {
         if (name == null || name.isBlank()) {
             cache.clearDatabase(api.databaseName());
-            return cache.info(null);
+            return cache.info(api.databaseName(), null);
         }
         String stringifiedName = MaterializedProceduresUtil.getStringifiedName(MaterializedProceduresUtil.qualifiedName(name));
         cache.clearProcedure(api.databaseName(), stringifiedName);
-        return cache.info(stringifiedName);
+        return cache.info(api.databaseName(), stringifiedName);
+    }
+
+    public Stream<CacheInfo> stats(String name) {
+        if (name == null || name.isBlank()) {
+            Set<String> procedureNames;
+            synchronized (registeredDescriptors) {
+                procedureNames = new HashSet<>(registeredDescriptors.keySet());
+            }
+            return cache.infoByProcedure(api.databaseName(), procedureNames);
+        }
+        String stringifiedName = MaterializedProceduresUtil.getStringifiedName(MaterializedProceduresUtil.qualifiedName(name));
+        return Stream.of(cache.info(api.databaseName(), stringifiedName));
     }
 
     public synchronized void restoreProcedures() {
@@ -470,22 +489,48 @@ public class MaterializedProceduresHandler extends LifecycleAdapter implements A
         public final long entries;
         public final long estimatedBytes;
         public final long maxBytes;
+        public final long hitCount;
+        public final long missCount;
+        public final long evictionCount;
+        public final ZonedDateTime lastMaterializedAt;
+        public final Long ttlMillis;
+        public final ZonedDateTime expiresAt;
 
-        CacheInfo(String name, long entries, long estimatedBytes, long maxBytes) {
+        CacheInfo(
+                String name,
+                long entries,
+                long estimatedBytes,
+                long maxBytes,
+                long hitCount,
+                long missCount,
+                long evictionCount,
+                ZonedDateTime lastMaterializedAt,
+                Long ttlMillis,
+                ZonedDateTime expiresAt) {
             this.name = name;
             this.entries = entries;
             this.estimatedBytes = estimatedBytes;
             this.maxBytes = maxBytes;
+            this.hitCount = hitCount;
+            this.missCount = missCount;
+            this.evictionCount = evictionCount;
+            this.lastMaterializedAt = lastMaterializedAt;
+            this.ttlMillis = ttlMillis;
+            this.expiresAt = expiresAt;
         }
     }
 
     private static class CacheEntry {
         private final MaterializedResult result;
         private final long ttlMillis;
+        private final long materializedAt;
+        private final Long expiresAt;
 
-        private CacheEntry(MaterializedResult result, long ttlMillis) {
+        private CacheEntry(MaterializedResult result, long ttlMillis, long materializedAt) {
             this.result = result;
             this.ttlMillis = ttlMillis;
+            this.materializedAt = materializedAt;
+            this.expiresAt = ttlMillis > 0 ? materializedAt + ttlMillis : null;
         }
     }
 
@@ -494,12 +539,18 @@ public class MaterializedProceduresHandler extends LifecycleAdapter implements A
 
         private final long maxBytes;
         private final Cache<CacheKey, CacheEntry> entries;
+        private final Map<ProcedureStatsKey, ProcedureStats> stats = new ConcurrentHashMap<>();
 
         private WeightedResultCache(long maxBytes) {
             this.maxBytes = maxBytes == 0 ? DEFAULT_CACHE_MAX_SIZE : maxBytes;
             this.entries = Caffeine.newBuilder()
                     .maximumWeight(toWeightUnits(this.maxBytes))
                     .weigher((CacheKey key, CacheEntry entry) -> toWeightUnits(entry.result.estimatedBytes))
+                    .removalListener((CacheKey key, CacheEntry entry, RemovalCause cause) -> {
+                        if (key != null && cause.wasEvicted()) {
+                            stats(key).evictionCount.incrementAndGet();
+                        }
+                    })
                     .expireAfter(new Expiry<CacheKey, CacheEntry>() {
                         @Override
                         public long expireAfterCreate(CacheKey key, CacheEntry entry, long currentTime) {
@@ -523,7 +574,13 @@ public class MaterializedProceduresHandler extends LifecycleAdapter implements A
 
         private MaterializedResult get(CacheKey key) {
             CacheEntry entry = entries.getIfPresent(key);
-            return entry == null ? null : entry.result;
+            ProcedureStats procedureStats = stats(key);
+            if (entry == null) {
+                procedureStats.missCount.incrementAndGet();
+                return null;
+            }
+            procedureStats.hitCount.incrementAndGet();
+            return entry.result;
         }
 
         private void put(CacheKey key, MaterializedResult result, MaterializedProcedureConfig config) {
@@ -538,7 +595,9 @@ public class MaterializedProceduresHandler extends LifecycleAdapter implements A
                         + maxBytes
                         + " bytes.");
             }
-            entries.put(key, new CacheEntry(result, config.ttlMillis));
+            long now = System.currentTimeMillis();
+            stats(key).lastMaterializedAt.set(now);
+            entries.put(key, new CacheEntry(result, config.ttlMillis, now));
             entries.cleanUp();
         }
 
@@ -556,15 +615,88 @@ public class MaterializedProceduresHandler extends LifecycleAdapter implements A
             entries.cleanUp();
         }
 
-        private CacheInfo info(String procedureName) {
+        private Stream<CacheInfo> infoByProcedure(String databaseName, Set<String> procedureNames) {
+            entries.cleanUp();
+            Set<String> names = new HashSet<>(procedureNames);
+            entries.asMap().keySet().stream()
+                    .filter(key -> key.databaseName.equals(databaseName))
+                    .map(CacheKey::procedureName)
+                    .forEach(names::add);
+            stats.keySet().stream()
+                    .filter(key -> key.databaseName.equals(databaseName))
+                    .map(ProcedureStatsKey::procedureName)
+                    .forEach(names::add);
+            return names.stream().sorted().map(procedureName -> info(databaseName, procedureName));
+        }
+
+        private CacheInfo info(String databaseName, String procedureName) {
             entries.cleanUp();
             Stream<Map.Entry<CacheKey, CacheEntry>> stream = entries.asMap().entrySet().stream();
+            stream = stream.filter(entry -> entry.getKey().databaseName.equals(databaseName));
             if (procedureName != null) {
                 stream = stream.filter(entry -> entry.getKey().procedureName.equals(procedureName));
             }
             List<CacheEntry> selected = stream.map(Map.Entry::getValue).toList();
             long bytes = selected.stream().mapToLong(entry -> entry.result.estimatedBytes).sum();
-            return new CacheInfo(procedureName, selected.size(), bytes, maxBytes);
+            ProcedureStatsSnapshot statsSnapshot = statsSnapshot(databaseName, procedureName);
+            long lastMaterializedAt = selected.stream()
+                    .mapToLong(entry -> entry.materializedAt)
+                    .max()
+                    .orElse(statsSnapshot.lastMaterializedAt());
+            lastMaterializedAt = Math.max(lastMaterializedAt, statsSnapshot.lastMaterializedAt());
+            Long ttlMillis = selected.stream()
+                    .map(entry -> entry.ttlMillis)
+                    .max(Long::compareTo)
+                    .orElse(null);
+            Long expiresAt = selected.stream()
+                    .map(entry -> entry.expiresAt)
+                    .filter(Objects::nonNull)
+                    .min(Long::compareTo)
+                    .orElse(null);
+            return new CacheInfo(
+                    procedureName,
+                    selected.size(),
+                    bytes,
+                    maxBytes,
+                    statsSnapshot.hitCount(),
+                    statsSnapshot.missCount(),
+                    statsSnapshot.evictionCount(),
+                    toDateTime(lastMaterializedAt),
+                    ttlMillis,
+                    toDateTime(expiresAt));
+        }
+
+        private ProcedureStatsSnapshot statsSnapshot(String databaseName, String procedureName) {
+            if (procedureName != null) {
+                ProcedureStats procedureStats = stats(new ProcedureStatsKey(databaseName, procedureName));
+                return new ProcedureStatsSnapshot(
+                        procedureStats.hitCount.get(),
+                        procedureStats.missCount.get(),
+                        procedureStats.evictionCount.get(),
+                        procedureStats.lastMaterializedAt.get());
+            }
+            long hitCount = 0L;
+            long missCount = 0L;
+            long evictionCount = 0L;
+            long lastMaterializedAt = 0L;
+            for (Map.Entry<ProcedureStatsKey, ProcedureStats> entry : stats.entrySet()) {
+                if (entry.getKey().databaseName.equals(databaseName)) {
+                    ProcedureStats procedureStats = entry.getValue();
+                    hitCount += procedureStats.hitCount.get();
+                    missCount += procedureStats.missCount.get();
+                    evictionCount += procedureStats.evictionCount.get();
+                    lastMaterializedAt = Math.max(lastMaterializedAt, procedureStats.lastMaterializedAt.get());
+                }
+            }
+            return new ProcedureStatsSnapshot(hitCount, missCount, evictionCount, lastMaterializedAt);
+        }
+
+        private ProcedureStats stats(CacheKey key) {
+            return stats(new ProcedureStatsKey(key.databaseName, key.procedureName));
+        }
+
+        private ProcedureStats stats(ProcedureStatsKey key) {
+            return stats.computeIfAbsent(key, ignored -> new ProcedureStats());
         }
 
         private static long ttlNanos(CacheEntry entry) {
@@ -574,6 +706,26 @@ public class MaterializedProceduresHandler extends LifecycleAdapter implements A
         private static int toWeightUnits(long bytes) {
             long units = Math.max(1L, (bytes + WEIGHT_UNIT_BYTES - 1L) / WEIGHT_UNIT_BYTES);
             return Math.toIntExact(Math.min(Integer.MAX_VALUE, units));
+        }
+
+        private static ZonedDateTime toDateTime(Long epochMillis) {
+            return epochMillis == null ? null : toDateTime(epochMillis.longValue());
+        }
+
+        private static ZonedDateTime toDateTime(long epochMillis) {
+            return epochMillis == 0L ? null : ZonedDateTime.ofInstant(Instant.ofEpochMilli(epochMillis), ZoneOffset.UTC);
+        }
+
+        private record ProcedureStatsKey(String databaseName, String procedureName) {}
+
+        private record ProcedureStatsSnapshot(
+                long hitCount, long missCount, long evictionCount, long lastMaterializedAt) {}
+
+        private static class ProcedureStats {
+            private final AtomicLong hitCount = new AtomicLong();
+            private final AtomicLong missCount = new AtomicLong();
+            private final AtomicLong evictionCount = new AtomicLong();
+            private final AtomicLong lastMaterializedAt = new AtomicLong();
         }
     }
 }

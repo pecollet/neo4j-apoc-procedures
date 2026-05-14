@@ -119,6 +119,15 @@ public class MaterializedProcedures {
         return Stream.of(materializedProceduresHandler.clear(name));
     }
 
+    @Admin
+    @Procedure(value = "apoc.materialized.stats", mode = Mode.READ)
+    @Description("Returns materialized procedure cache statistics for the current database")
+    public Stream<MaterializedProceduresHandler.CacheInfo> stats(
+            @Name(value = "name", defaultValue = "") String name) {
+        checkEnabled();
+        return materializedProceduresHandler.stats(name);
+    }
+
     private static void checkEnabled() {
         if (!apocConfig().getConfig().getBoolean(MaterializedProceduresUtil.MATERIALIZED_PROCEDURES_ENABLED, true)) {
             throw new RuntimeException(MaterializedProceduresUtil.PROCEDURES_NOT_ENABLED_ERROR);

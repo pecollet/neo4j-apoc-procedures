@@ -13,6 +13,7 @@ import org.neo4j.graphdb.GraphDatabaseService;
 import org.neo4j.graphdb.QueryExecutionException;
 
 import java.io.IOException;
+import java.time.ZonedDateTime;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
@@ -27,6 +28,7 @@ import static apoc.util.TestUtil.testResult;
 import static apoc.util.TestUtil.waitDbsAvailable;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.junit.Assert.fail;
@@ -111,6 +113,35 @@ public class MaterializedProceduresTest {
                 db,
                 "CALL materialized.people() YIELD name RETURN collect(name) AS names",
                 row -> assertEquals(List.of("Alice", "Bob"), row.get("names")));
+    }
+
+    @Test
+    public void shouldExposeMaterializedCacheStats() {
+        db.executeTransactionally("CREATE (:Person {name: 'Alice'})");
+        sysDb.executeTransactionally(
+                "CALL apoc.materialized.installProcedure('people() :: (name::STRING)', "
+                        + "'MATCH (p:Person) RETURN p.name AS name', "
+                        + "'neo4j', {ttlMillis: 5000})");
+
+        testCallEventually(db, "CALL materialized.people()", row -> assertEquals("Alice", row.get("name")), TIMEOUT);
+        testCall(db, "CALL materialized.people()", row -> assertEquals("Alice", row.get("name")));
+
+        testCall(db, "CALL apoc.materialized.stats('people')", row -> {
+            assertEquals("people", row.get("name"));
+            assertEquals(1L, row.get("entries"));
+            assertTrue((Long) row.get("estimatedBytes") > 0L);
+            assertTrue((Long) row.get("maxBytes") > 0L);
+            assertEquals(1L, row.get("hitCount"));
+            assertEquals(1L, row.get("missCount"));
+            assertEquals(0L, row.get("evictionCount"));
+            assertEquals(5000L, row.get("ttlMillis"));
+
+            ZonedDateTime lastMaterializedAt = (ZonedDateTime) row.get("lastMaterializedAt");
+            ZonedDateTime expiresAt = (ZonedDateTime) row.get("expiresAt");
+            assertNotNull(lastMaterializedAt);
+            assertNotNull(expiresAt);
+            assertFalse(expiresAt.isBefore(lastMaterializedAt));
+        });
     }
 
     @Test
