@@ -30,6 +30,8 @@ import static apoc.ExtendedApocConfig.APOC_TTL_SCHEDULE;
 import static apoc.ExtendedApocConfig.APOC_UUID_ENABLED;
 import static apoc.ExtendedApocConfig.APOC_UUID_FORMAT;
 import static apoc.custom.CypherProceduresHandler.CUSTOM_PROCEDURES_REFRESH;
+import static apoc.materialized.MaterializedProceduresUtil.MATERIALIZED_CACHE_MAX_SIZE;
+import static apoc.materialized.MaterializedProceduresUtil.MATERIALIZED_PROCEDURES_ENABLED;
 
 /**
  * @author mh
@@ -72,6 +74,10 @@ public class Config {
             
             // apoc.custom.
             CUSTOM_PROCEDURES_REFRESH,
+
+            // apoc.materialized.
+            MATERIALIZED_PROCEDURES_ENABLED,
+            MATERIALIZED_CACHE_MAX_SIZE,
 
             // apoc.spatial. - other configs can have sensitive credentials
             "apoc.spatial.geocode.osm.throttle",

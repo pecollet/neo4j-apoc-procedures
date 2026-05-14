@@ -11,6 +11,7 @@ public enum ExtendedSystemPropertyKeys
     forceSingle,
     prefix,
     mapResult,
+    ttlMillis,
 
     // triggers
     selector,

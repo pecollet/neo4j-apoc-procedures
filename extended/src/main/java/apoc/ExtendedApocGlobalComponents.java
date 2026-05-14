@@ -4,6 +4,8 @@ import apoc.custom.CypherProcedures;
 import apoc.custom.CypherProceduresHandler;
 import apoc.load.LoadDirectory;
 import apoc.load.LoadDirectoryHandler;
+import apoc.materialized.MaterializedProcedures;
+import apoc.materialized.MaterializedProceduresHandler;
 import apoc.ttl.TTLLifeCycle;
 import apoc.uuid.Uuid;
 import apoc.uuid.UuidHandler;
@@ -36,6 +38,13 @@ public class ExtendedApocGlobalComponents implements ApocGlobalComponents {
                 dependencies.log().getUserLog(CypherProcedures.class),
                 dependencies.globalProceduresRegistry()
         );
+        MaterializedProceduresHandler materializedProceduresHandler = new MaterializedProceduresHandler(
+                db,
+                dependencies.scheduler(),
+                dependencies.apocConfig(),
+                dependencies.log().getUserLog(MaterializedProcedures.class),
+                dependencies.globalProceduresRegistry()
+        );
 
         Map<String, Lifecycle> serviceMap = new HashMap<>();
         serviceMap.put("ttl", new TTLLifeCycle(dependencies.scheduler(),
@@ -55,6 +64,7 @@ public class ExtendedApocGlobalComponents implements ApocGlobalComponents {
                 dependencies.pools()));
 
         serviceMap.put("cypherProcedures", cypherProcedureHandler);
+        serviceMap.put("materializedProcedures", materializedProceduresHandler);
 
         // add kafkaHandler only if apoc.kafka.enabled=true
         boolean isKafkaEnabled = dependencies.apocConfig().getConfig().getBoolean(APOC_KAFKA_ENABLED, false);
@@ -82,7 +92,11 @@ public class ExtendedApocGlobalComponents implements ApocGlobalComponents {
     @Override
     public Collection<Class> getContextClasses() {
         List<Class> contextClasses = new ArrayList<>(
-                Arrays.asList(CypherProceduresHandler.class, UuidHandler.class, LoadDirectoryHandler.class)
+                Arrays.asList(
+                        CypherProceduresHandler.class,
+                        MaterializedProceduresHandler.class,
+                        UuidHandler.class,
+                        LoadDirectoryHandler.class)
         );
         try {
             contextClasses.add(Class.forName("apoc.kafka.KafkaHandler"));

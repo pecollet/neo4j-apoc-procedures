@@ -240,3 +240,61 @@ Fields:
 To import custom procedures in another database (for example after a `./neo4j-admin backup` and `/neo4j-admin restore`),
 please see the xref::overview/apoc.systemdb/apoc.systemdb.export.metadata.adoc[apoc.systemdb.export.metadata] procedure.
 ====
+
+== Materialized Cypher Procedures
+
+Materialized Cypher procedures are installed like custom Cypher procedures, but registered under the `materialized.*` namespace and backed by an in-memory result cache.
+They are useful for tabular Cypher queries whose results can be reused until explicitly refreshed or evicted.
+
+The cached data is process-local and heap-backed.
+Definitions are stored in the system database and restored like `apoc.custom` definitions, but cached rows are rebuilt after restart.
+
+The total estimated memory used by materialized result entries can be limited in `apoc.conf`:
+
+[source,properties]
+----
+apoc.materialized.cache.max_size=512m
+----
+
+You can install a materialized procedure with a per-procedure TTL:
+
+[source,cypher]
+----
+CALL apoc.materialized.installProcedure(
+  'peopleByPrefix(prefix::STRING) :: (name::STRING)',
+  'MATCH (p:Person) WHERE p.name STARTS WITH $prefix RETURN p.name AS name',
+  'neo4j',
+  'read',
+  {ttlMillis: 60000},
+  'Cached people lookup by prefix'
+);
+----
+
+After the procedure definition is restored, call it from the target database:
+
+[source,cypher]
+----
+CALL materialized.peopleByPrefix('A') YIELD name
+RETURN name;
+----
+
+The cache key includes the current database, the materialized procedure name, and the input parameters.
+Different inputs therefore produce different cached entries.
+
+Use `apoc.materialized.refresh` from the target database to recompute a specific entry:
+
+[source,cypher]
+----
+CALL apoc.materialized.refresh('peopleByPrefix', {prefix: 'A'});
+----
+
+Use `apoc.materialized.clear` from the target database to clear cached entries:
+
+[source,cypher]
+----
+CALL apoc.materialized.clear('peopleByPrefix');
+----
+
+If a single result set is estimated to be larger than `apoc.materialized.cache.max_size`, the call fails instead of caching the result.
+When the aggregate cache exceeds the configured limit, entries are evicted according to the weighted cache policy.
+Materialized procedures should normally wrap read-only Cypher statements; graph-change invalidation is not automatic.

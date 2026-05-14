@@ -6,6 +6,8 @@ public enum ExtendedSystemLabels  implements Label
 {
     ApocCypherProcedures,
     ApocCypherProceduresMeta,
+    ApocMaterializedProcedures,
+    ApocMaterializedProceduresMeta,
     Procedure,
     Function,
     ApocUuid,

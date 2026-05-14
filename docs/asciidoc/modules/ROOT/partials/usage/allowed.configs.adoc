@@ -20,6 +20,8 @@ Please note that this procedure only gets the following configurations, to avoid
 - `apoc.http.timeout.connect`
 - `apoc.http.timeout.read`
 - `apoc.custom.procedures.refresh`
+- `apoc.materialized.procedures.enabled`
+- `apoc.materialized.cache.max_size`
 - `apoc.spatial.geocode.osm.throttle`
 - `apoc.spatial.geocode.google.throttle`
 ====
